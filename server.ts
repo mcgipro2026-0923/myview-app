@@ -204,7 +204,16 @@ function leaveCurrentSession(device: DeviceRecord, reason = 'Session ended') {
 async function startServer() {
   const app = express();
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (req, socket, head) => {
+    const pathname = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`).pathname;
+    if (pathname === '/ws') {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+    }
+  });
 
   app.use(express.json());
 
@@ -810,11 +819,24 @@ async function startServer() {
 
   if (!isProdRuntime) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: {
+          server,
+          path: '/__vite_hmr',
+        },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
+    server.on('upgrade', (req, socket) => {
+      const pathname = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`).pathname;
+      if (pathname !== '/ws') {
+        socket.destroy();
+      }
+    });
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
