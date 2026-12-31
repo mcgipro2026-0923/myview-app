@@ -22,6 +22,7 @@ interface DeviceRecord {
   camActive: boolean;
   micActive: boolean;
   hostMicAllowed: boolean;
+  micRequested: boolean;
   ws: WebSocket;
 }
 
@@ -80,6 +81,7 @@ function getRoomViewersList(room: RoomRecord) {
     camActive: boolean;
     micActive: boolean;
     hostMicAllowed: boolean;
+    micRequested: boolean;
   }> = [];
 
   for (const vid of room.viewerIds) {
@@ -94,6 +96,7 @@ function getRoomViewersList(room: RoomRecord) {
         camActive: v.camActive,
         micActive: v.micActive,
         hostMicAllowed: v.hostMicAllowed,
+        micRequested: v.micRequested,
       });
     }
   }
@@ -156,6 +159,7 @@ function broadcastDeviceList() {
 function leaveCurrentSession(device: DeviceRecord, reason = 'Session ended') {
   device.camActive = false;
   device.micActive = false;
+  device.micRequested = false;
   if (!device.roomId) {
     device.role = 'idle';
     return;
@@ -177,6 +181,8 @@ function leaveCurrentSession(device: DeviceRecord, reason = 'Session ended') {
         viewer.role = 'idle';
         viewer.camActive = false;
         viewer.micActive = false;
+        viewer.hostMicAllowed = false;
+        viewer.micRequested = false;
         sendJson(viewer.ws, {
           type: 'cast:ended',
           byId: device.clientId,
@@ -338,7 +344,8 @@ async function startServer() {
       joinedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       camActive: false,
       micActive: false,
-      hostMicAllowed: true,
+      hostMicAllowed: false,
+      micRequested: false,
       ws,
     };
 
@@ -474,7 +481,9 @@ async function startServer() {
 
           record.role = 'viewer';
           record.roomId = room.roomId;
-          record.hostMicAllowed = true;
+          record.hostMicAllowed = false;
+          record.micActive = false;
+          record.micRequested = false;
           record.joinedAt = new Date().toLocaleTimeString([], {
             hour: '2-digit',
             minute: '2-digit',
@@ -504,6 +513,7 @@ async function startServer() {
               camActive: record.camActive,
               micActive: record.micActive,
               hostMicAllowed: record.hostMicAllowed,
+              micRequested: record.micRequested,
             },
             viewers: viewersList,
           });
@@ -807,11 +817,32 @@ async function startServer() {
           break;
         }
 
+        case 'cam:mic_request': {
+          if (!record.roomId || record.role !== 'viewer') return;
+          const room = rooms.get(record.roomId);
+          if (!room || !room.viewerIds.has(clientId)) return;
+          if (record.hostMicAllowed) return;
+          const pending = !data.cancel;
+          record.micRequested = pending;
+          const host = devices.get(room.hostId);
+          if (host) {
+            sendJson(host.ws, {
+              type: 'cam:mic_request',
+              fromId: clientId,
+              fromName: record.deviceName,
+              pending,
+            });
+          }
+          broadcastRoomViewers(room);
+          break;
+        }
+
         case 'cam:mic_control': {
           if (!record.roomId || record.role !== 'host') return;
           const room = rooms.get(record.roomId);
           if (!room || room.hostId !== clientId) return;
           const enabled = Boolean(data.enabled);
+          const denied = Boolean(data.denied);
           const targetId = typeof data.targetId === 'string' ? data.targetId : '';
           const targets =
             targetId === 'all'
@@ -824,9 +855,11 @@ async function startServer() {
             if (targetViewer) {
               targetViewer.hostMicAllowed = enabled;
               targetViewer.micActive = enabled && targetViewer.camActive;
+              targetViewer.micRequested = false;
               sendJson(targetViewer.ws, {
                 type: 'cam:mic_control',
                 enabled,
+                denied: !enabled && denied,
               });
             }
           }
